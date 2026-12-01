@@ -87,3 +87,30 @@ def test_agent_with_weight_file_plays_legal_moves(tmp_path):
         a = agent.act(s, rng)
         assert a in game.legal_actions(s)
         game.apply(s, a)
+
+
+def test_extended_features_keep_base_and_old_weights():
+    """R-012: 足した特徴は後ろに付くだけで、8列の重みの評価は変わらない。"""
+    x8 = np.empty(2 * fm.N_FEAT)
+    x14 = np.empty(2 * fm.N_FEAT_X)
+    w14 = np.zeros((2, fm.N_FEAT_X))
+    w14[:, : fm.N_FEAT] = fm.HAND_WEIGHTS
+    n = 0
+    for fs in _states(2, 520):
+        fm.diff_features(fs, 0, x8)
+        fm.diff_features(fs, 0, x14)
+        nb = fm.N_FEAT
+        assert np.allclose(x14[:nb], x8[:nb])
+        assert np.allclose(x14[fm.N_FEAT_X : fm.N_FEAT_X + nb], x8[nb:])
+        f = np.empty(fm.N_FEAT_X)
+        fm.features(fs, 0, f)
+        assert 0 <= f[8] <= 15 and f[10] <= 1.0 and f[13] >= 0
+        for i in (0, 1):
+            assert fm.evaluate_w(fs, i, w14) == pytest.approx(fm.evaluate(fs, i), abs=1e-12)
+        n += 1
+    assert n > 50
+
+
+def test_selfplay_records_extended_features():
+    x, y, _ = loop.play(fm.HAND_WEIGHTS, fm.HAND_WEIGHTS, 30, 8, True, fm.N_FEAT_X)
+    assert x.shape == (len(y), 2 * fm.N_FEAT_X)
