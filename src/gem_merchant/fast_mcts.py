@@ -118,7 +118,7 @@ FEATURES = (
     "予約の数",
 )
 N_FEAT = len(FEATURES)
-# R-012 で試した特徴（効果なし、docs/EXPERIMENTS.md）（N_FEAT の後ろに足す）。重みの列が N_FEAT_X あると使う（8列の重みは今までと同じ値）。
+# R-012 で試した特徴（効果なし、PR #19・docs/EXPERIMENTS.md）（N_FEAT の後ろに足す）。重みの列が N_FEAT_X あると使う（8列の重みは今までと同じ値）。
 FEATURES_X = FEATURES + (
     "今買える札の数",
     "今買える札の最高点",
