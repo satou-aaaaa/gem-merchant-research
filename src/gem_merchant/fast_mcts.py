@@ -118,15 +118,25 @@ FEATURES = (
     "予約の数",
 )
 N_FEAT = len(FEATURES)
+# R-012 で試した特徴（効果なし、PR #19・docs/EXPERIMENTS.md）（N_FEAT の後ろに足す）。重みの列が N_FEAT_X あると使う（8列の重みは今までと同じ値）。
+FEATURES_X = FEATURES + (
+    "今買える札の数",
+    "今買える札の最高点",
+    "貴族の近さの最大",
+    "一番多い色の割引",
+    "点の2乗/15",
+    "場のレベル2・3の札への不足の平均",
+)
+N_FEAT_X = len(FEATURES_X)
 PHASE_TURNS = 60  # 手番の数。0 で序盤の重み、これ以降は終盤の重み、間は直線でまぜる
 HAND_WEIGHTS = np.array([[1.0, 0.8, 0.1, 0.2, 3.0, 0.5, 0.0, 0.0]] * 2, dtype=np.float64)
 
 
 @njit(cache=True)
 def features(s, i, out):
-    """i 番の人の特徴を out（長さ N_FEAT）に書く。"""
+    """i 番の人の特徴を out（長さ N_FEAT か N_FEAT_X）に書く。"""
     b = PL[i]
-    for k in range(N_FEAT):
+    for k in range(len(out)):
         out[k] = 0.0
     out[0] = s[b + P_PTS]
     for c in range(5):
@@ -157,6 +167,49 @@ def features(s, i, out):
             t3 = x
     out[5] = t1 + t2 + t3
     out[7] = s[b + P_RESN]
+    if len(out) > N_FEAT:
+        _features_x(s, b, out)
+
+
+@njit(cache=True)
+def _features_x(s, b, out):
+    """R-012 の足した特徴（out[N_FEAT:]）。"""
+    nbuy = 0
+    best = 0.0
+    for j in range(12 + s[b + P_RESN]):
+        cid = s[BOARD + j] if j < 12 else s[b + P_RES + j - 12]
+        if cid < 0:
+            continue
+        if _shortfall(s, b, cid) == 0:
+            nbuy += 1
+            best = max(best, CARD_POINTS[cid])
+    out[8] = nbuy
+    out[9] = best
+    near = 0.0
+    for k in range(s[NOBN]):
+        nid = s[NOB + k]
+        need = 0
+        for c in range(5):
+            x = NOBLE_NEED[nid, c] - s[b + P_BON + c]
+            if x > 0:
+                need += x
+        v = 1.0 / (1 + need) ** 1.5
+        near = max(near, v)
+    out[10] = near
+    mx = 0
+    for c in range(5):
+        mx = max(mx, s[b + P_BON + c])
+    out[11] = mx
+    out[12] = s[b + P_PTS] * s[b + P_PTS] / 15.0
+    tot = 0.0
+    n = 0
+    for j in range(12):
+        cid = s[BOARD + j]
+        if cid < 0 or CARD_LEVEL[cid] < 2:
+            continue
+        tot += _shortfall(s, b, cid)
+        n += 1
+    out[13] = tot / n if n > 0 else 0.0
 
 
 @njit(cache=True)
@@ -167,31 +220,33 @@ def phase(s):
 
 @njit(cache=True)
 def diff_features(s, i, out):
-    """学習の入力（長さ 2*N_FEAT）: i 番から見た特徴の差を、序盤・終盤の重みに分けたもの。"""
-    f0 = np.empty(N_FEAT)
-    f1 = np.empty(N_FEAT)
+    """学習の入力（長さ 2*n、n は N_FEAT か N_FEAT_X）: i 番から見た特徴の差を、序盤・終盤の重みに分けたもの。"""
+    n = len(out) // 2
+    f0 = np.empty(n)
+    f1 = np.empty(n)
     features(s, i, f0)
     features(s, 1 - i, f1)
     a = phase(s)
-    for k in range(N_FEAT):
+    for k in range(n):
         d = f0[k] - f1[k]
         out[k] = (1.0 - a) * d
-        out[N_FEAT + k] = a * d
+        out[n + k] = a * d
 
 
 @njit(cache=True)
 def evaluate_w(s, i, w):
-    """evaluate の重みつき版。w は (2, N_FEAT)。HAND_WEIGHTS なら evaluate と同じ値。"""
+    """evaluate の重みつき版。w は (2, N_FEAT) か (2, N_FEAT_X)。HAND_WEIGHTS なら evaluate と同じ値。"""
     if s[DONE]:
         r = result(s)
         if r < 0:
             return 0.5
         return 1.0 if r == i else 0.0
-    x = np.empty(2 * N_FEAT)
+    n = w.shape[1]
+    x = np.empty(2 * n)
     diff_features(s, i, x)
     d = 0.0
-    for k in range(N_FEAT):
-        d += w[0, k] * x[k] + w[1, k] * x[N_FEAT + k]
+    for k in range(n):
+        d += w[0, k] * x[k] + w[1, k] * x[n + k]
     return 1.0 / (1.0 + math.exp(-d / 4))
 
 
@@ -402,7 +457,7 @@ class FastMCTSAgent:
         self.depth = depth
         self.weights = np.ascontiguousarray(
             HAND_WEIGHTS if weights is None else weights, dtype=np.float64
-        ).reshape(2, N_FEAT)
+        ).reshape(2, -1)
         self.name = name or f"fmcts{iterations}"
 
     def act(self, state: State, rng: random.Random) -> Action:

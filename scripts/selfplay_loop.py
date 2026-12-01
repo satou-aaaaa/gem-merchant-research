@@ -39,8 +39,10 @@ def _outcome(s, i: int) -> float:
     return 0.5 if r < 0 else float(r == i)
 
 
-def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool):
-    """w0（先手）と w1（後手）で1局。record なら毎手番の（特徴の差, 手番の人）も返す。"""
+def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool, nfeat: int = 0):
+    """w0（先手）と w1（後手）で1局。record なら毎手番の（特徴の差, 手番の人）も返す。
+    記録する特徴の数は nfeat（0 なら fm.N_FEAT）。"""
+    nf = nfeat or fm.N_FEAT
     s = fast.from_state(new_game(seed))
     ws = (w0, w1)
     xs, who = [], []
@@ -48,7 +50,7 @@ def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool):
     while not s[fast.DONE]:
         i = int(s[fast.TURN]) % 2
         if record:
-            x = np.empty(2 * fm.N_FEAT)
+            x = np.empty(2 * nf)
             fm.diff_features(s, i, x)
             xs.append(x)
             who.append(i)
@@ -65,8 +67,8 @@ def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool):
 
 
 def _selfplay_job(args):
-    w, iters, seed = args
-    return play(w, w, iters, seed, True)
+    w, iters, seed, nfeat = args
+    return play(w, w, iters, seed, True, nfeat)
 
 
 def _gate_job(args):
@@ -125,6 +127,13 @@ def main() -> None:
     ap.add_argument("--accept", type=float, default=0.55)
     ap.add_argument("--window", type=int, default=2, help="学習に使う直近の世代数")
     ap.add_argument("--seed", type=int, default=100000)
+    ap.add_argument(
+        "--features",
+        type=int,
+        default=fm.N_FEAT,
+        choices=(fm.N_FEAT, fm.N_FEAT_X),
+        help="挑戦者が使う特徴の数（R-012 で足した特徴は fm.N_FEAT_X）",
+    )
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default=str(ROOT / "models"))
     args = ap.parse_args()
@@ -141,7 +150,8 @@ def main() -> None:
         for g in range(gen0, gen0 + args.generations):
             t = time.time()
             seed = args.seed + g * 10000
-            jobs = [(champ, args.iters, seed + k) for k in range(args.games)]
+            nf = args.features
+            jobs = [(champ, args.iters, seed + k, nf) for k in range(args.games)]
             games = list(ex.map(_selfplay_job, jobs, chunksize=2))
             capped = sum(c for _, _, c in games)
             data.append(
@@ -151,9 +161,15 @@ def main() -> None:
             x = np.concatenate([d[0] for d in data])
             y = np.concatenate([d[1] for d in data])
             b = fit(x, y)
-            cand = (4.0 * b).reshape(2, fm.N_FEAT)
-            loss_champ = log_loss(x, y, champ.reshape(-1) / 4.0)
+            cand = (4.0 * b).reshape(2, nf)
+            champ_wide = np.zeros((2, nf))  # 足した特徴の重みは0（チャンピオンと同じ値）
+            champ_wide[:, : champ.shape[1]] = champ
+            loss_champ = log_loss(x, y, champ_wide.reshape(-1) / 4.0)
             loss_cand = log_loss(x, y, b)
+            loss_base = None  # 同じ局面で今の8特徴だけを学び直したときの損失（比べるため）
+            if nf > fm.N_FEAT:
+                cols = np.r_[0 : fm.N_FEAT, nf : nf + fm.N_FEAT]
+                loss_base = round(log_loss(x[:, cols], y, fit(x[:, cols], y)), 4)
             r = gate(ex, cand, champ, args.gate_iters, args.pairs, seed + 5000)
             accepted = r["rate"] >= args.accept
             if accepted:
@@ -163,10 +179,12 @@ def main() -> None:
                 "generation": g,
                 "selfplay_games": args.games,
                 "selfplay_iters": args.iters,
+                "features": nf,
                 "capped_games": capped,
                 "positions": len(y),
                 "loss_champion": round(loss_champ, 4),
                 "loss_candidate": round(loss_cand, 4),
+                "loss_base_refit": loss_base,
                 "candidate": np.round(cand, 4).tolist(),
                 "gate_iters": args.gate_iters,
                 "gate": {
