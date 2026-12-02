@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: write
+  actions: read  # PR の CI・サイト公開が待っていたら研究の計算が枠を譲る（shared-workflows の research-run.yml）
 
 jobs:
   run:
