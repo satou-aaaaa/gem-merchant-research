@@ -142,3 +142,94 @@ def test_node_budget_never_changes_a_verdict():
                 assert full is None
             seen_same += 1
     assert seen_over >= 3 and seen_same >= 3
+
+
+def _check_tt_matches(n_games: int, seed0: int, extra: int) -> tuple[int, int, int]:
+    """置換表つきの判定（R-014）が、置換表なしの枝刈りの判定と同じか。判定の数と読んだ節点の数を返す。
+
+    山札を読む順（小さい順）だけが違うので、損の値は丸めの差（1e-12）まで同じとみる。
+    """
+    decided = plain_nodes = tt_nodes = 0
+    for s, a in _late_states(n_games, seed0, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs) + extra
+        plain = ef.judge(fs, a, d)
+        tt = ef.judge_tt(fs, a, d)
+        assert (plain is None) == (tt is None), (s.turn, plain, tt)
+        if plain is None:
+            continue
+        assert tt["verdict"] == plain["verdict"], (s.turn, plain, tt)
+        assert tt["loss_min"] == pytest.approx(plain["loss_min"], abs=1e-12)
+        plain_nodes += plain["nodes"]
+        tt_nodes += tt["nodes"]
+        decided += 1
+    return decided, plain_nodes, tt_nodes
+
+
+def test_tt_judge_matches_plain():
+    decided, _, _ = _check_tt_matches(4, 2000, 0)
+    assert decided >= 5
+    decided, _, _ = _check_tt_matches(2, 5000, 1)
+    assert decided >= 3
+
+
+@pytest.mark.slow
+def test_tt_judge_matches_plain_two_rounds():
+    # 置換表で読む節点はほとんど減らない（R-014: 288局面で −5%）ので、判定が同じことだけを確かめる
+    decided, _, _ = _check_tt_matches(3, 7000, 2)
+    assert decided >= 4
+
+
+def test_deck_order_does_not_change_the_value():
+    """山札の順を入れ替えても、置換表つきの判定は同じ（山札は小さい順に並べ直して読む）。"""
+    seen = 0
+    for s, a in _late_states(4, 2000, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs) + 1
+        r = ef.judge_tt(fs, a, d)
+        if r is None:
+            continue
+        shuffled = fs.copy()
+        for lv in range(3):
+            base = fast.DECK[lv]
+            n = shuffled[fast.DECKN + lv]
+            shuffled[base : base + n] = shuffled[base : base + n][::-1].copy()
+        assert ef.judge_tt(shuffled, a, d) == r
+        seen += 1
+    assert seen >= 3
+
+
+def test_deepening_stops_at_the_first_verdict():
+    """段階的な深さ（R-014）: 浅い深さで言い切れたらそこで止め、判定はその深さだけで読んだものと同じ。"""
+    seen_shallow = 0
+    for s, a in _late_states(4, 2000, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs)
+        r = ef.judge_deepening(fs, a, [d, d + 1])
+        shallow = ef.judge_tt(fs, a, d)
+        if shallow is not None and shallow["verdict"] in ("best", "mistake"):
+            assert r["depth"] == d and r["verdict"] == shallow["verdict"]
+            seen_shallow += 1
+        else:
+            deep = ef.judge_tt(fs, a, d + 1)
+            if deep is None:
+                assert r is None
+            else:
+                assert r["verdict"] == deep["verdict"]
+    assert seen_shallow >= 3
+
+
+def test_tt_node_budget_never_changes_a_verdict():
+    seen_over = 0
+    for s, a in _late_states(2, 2000, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs) + 1
+        full = ef.judge_tt(fs, a, d)
+        r = ef.judge_tt(fs, a, d, max_nodes=50)
+        if r is not None and r["verdict"] == "over":
+            seen_over += 1
+            continue
+        assert (r is None) == (full is None)
+        if r is not None:
+            assert r["verdict"] == full["verdict"]
+    assert seen_over >= 3

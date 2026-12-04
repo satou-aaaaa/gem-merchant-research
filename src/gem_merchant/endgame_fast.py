@@ -445,3 +445,246 @@ def judge(
 def round_depth(s: np.ndarray) -> int:
     """この一巡の終わりまでの手番の数（先手番なら2、後手番なら1）。"""
     return 2 - int(s[TURN]) % 2
+
+
+# ---- 置換表つきの読み（R-014） ----
+# 山札から出る札の下は、札の入れ替えや手の順の入れ替えで同じ局面に何度も着く。judge は同じ根の手を窓を変えて何度も読む。
+# そこで、局面（＋残りの手番の数＋読み切れない葉の値）ごとに「本当の値の下限と上限」を覚えて使い回す（置換表）。
+# 札の出る順で同じ局面が別の配列にならないよう、山札はいつも札の番号の小さい順に並べ、出る札はその順に読む。
+# こうすると局面の配列が同じなら足す順まで同じなので、覚えた「本当の値」は読み直した値と1ビットまで同じになる。
+# 読みの結果は上の _ab と同じ値（足す順だけが違うので、丸めの差 1e-15 程度まで）で、判定は同じ（テストで確かめる）。
+
+TT_BITS = 21  # 置換表の行の数は 2**21（約200万行、1行 48バイトで約100MB）
+_TT_N_STATS = 6  # _N_STATS に、置換表で読まずに済んだ数・覚えた数を足す
+_M1 = np.uint64(0x9E3779B97F4A7C15)
+_M2 = np.uint64(0xBF58476D1CE4E5B9)
+_M3 = np.uint64(0x94D049BB133111EB)
+
+
+@njit(cache=True)
+def _mix(x):
+    """splitmix64 のまぜ方（64ビットの整数を、ばらけた64ビットにする）。"""
+    x = x + _M1
+    x = (x ^ (x >> np.uint64(30))) * _M2
+    x = (x ^ (x >> np.uint64(27))) * _M3
+    return x ^ (x >> np.uint64(31))
+
+
+@njit(cache=True)
+def _hash(s, seed):
+    """局面の配列の64ビットの指紋（seed を変えると別の指紋）。"""
+    h = np.uint64(seed)
+    for i in range(s.shape[0]):
+        h = _mix(h ^ np.uint64((i << 12) | ((s[i] + 1) & 0xFFF)))
+    return h
+
+
+@njit(cache=True)
+def sort_decks(s):
+    """山札を札の番号の小さい順に並べ替えた写しを返す（末尾が一番上）。読みの値は山札の順によらない。"""
+    c = s.copy()
+    for lv in range(3):
+        base = DECK[lv]
+        c[base : base + c[DECKN + lv]] = np.sort(c[base : base + c[DECKN + lv]])
+    return c
+
+
+def new_table(bits: int = TT_BITS) -> tuple[np.ndarray, np.ndarray]:
+    """空の置換表。keys[:, 0] と keys[:, 1] は2つの指紋、keys[:, 2] は残りの手番の数×2＋葉の値（0 は空き）。
+
+    vals[:, 0] と vals[:, 1] は本当の値の下限と上限、vals[:, 2] は一番良かった手の番号（reduced の順、次は先に読む）。
+    """
+    n = 1 << bits
+    return np.zeros((n, 3), dtype=np.uint64), np.zeros((n, 3), dtype=np.float64)
+
+
+@njit  # 再帰する関数はキャッシュから読むと落ちる（numba 0.68）ので cache しない
+def _ab_tt(s, depth, unk, alpha, beta, stats, keys, vals):
+    """_ab と同じ値を、置換表を使って読む（s の山札は小さい順に並んでいること）。"""
+    stats[0] += 1
+    if stats[2] > 0 and stats[0] > stats[2]:
+        stats[3] = 1
+        return unk
+    if s[DONE]:
+        return _terminal(s)
+    if depth == 0:
+        return unk
+    if s[PASSES] == 0 and _cannot_end(s, depth):
+        stats[1] += 1
+        return unk
+    h1 = _hash(s, 1)
+    h2 = _hash(s, 2)
+    tag = np.uint64(depth * 2 + (1 if unk > 0.5 else 0) + 2)
+    slot = np.int64(h1 & np.uint64(keys.shape[0] - 1))
+    same = keys[slot, 0] == h1 and keys[slot, 1] == h2
+    hit = same and keys[slot, 2] == tag
+    first = -1
+    if same:  # 深さや葉の値が違っても、同じ局面で一番良かった手は先に読む価値がある
+        first = np.int64(vals[slot, 2])
+    if hit:
+        lo = vals[slot, 0]
+        hi = vals[slot, 1]
+        if lo == hi or lo >= beta:
+            stats[4] += 1
+            return lo
+        if hi <= alpha:
+            stats[4] += 1
+            return hi
+    acts = np.empty((MAX_ACTIONS, A_SIZE), dtype=np.int32)
+    m = reduced(s, acts)
+    # 前に一番良かった手から読み、あとは買う手から（順は保ったまま）
+    order = np.empty(m, dtype=np.int64)
+    k = 0
+    if 0 <= first < m:
+        order[k] = first
+        k += 1
+    for i in range(m):
+        if acts[i, 0] == K_BUY and i != first:
+            order[k] = i
+            k += 1
+    for i in range(m):
+        if acts[i, 0] != K_BUY and i != first:
+            order[k] = i
+            k += 1
+    best_i = order[0]
+    if s[TURN] % 2 == 0:
+        best = -1.0
+        for t in range(m):
+            v = _action_ab_tt(
+                s, acts[order[t]], depth, unk, max(alpha, best), beta, stats, keys, vals
+            )
+            if v > best:
+                best = v
+                best_i = order[t]
+            if best >= beta:
+                break
+    else:
+        best = 2.0
+        for t in range(m):
+            v = _action_ab_tt(
+                s, acts[order[t]], depth, unk, alpha, min(beta, best), stats, keys, vals
+            )
+            if v < best:
+                best = v
+                best_i = order[t]
+            if best <= alpha:
+                break
+    if stats[3]:
+        return best  # 上限を超えた読みの値は覚えない
+    # 返す値は fail-soft: best <= alpha なら上限、best >= beta なら下限、その間なら本当の値
+    lo = best if best > alpha else 0.0
+    hi = best if best < beta else 1.0
+    if hit:  # 前に覚えた区間と重ねる
+        lo = max(lo, vals[slot, 0])
+        hi = min(hi, vals[slot, 1])
+    keys[slot, 0] = h1
+    keys[slot, 1] = h2
+    keys[slot, 2] = tag
+    vals[slot, 0] = lo
+    vals[slot, 1] = hi
+    vals[slot, 2] = best_i
+    stats[5] += 1
+    return best
+
+
+@njit  # 再帰する関数はキャッシュから読むと落ちる（numba 0.68）ので cache しない
+def _action_ab_tt(s, a, depth, unk, alpha, beta, stats, keys, vals):
+    """_action_ab と同じ。山札の札は小さい順に読み、残りの山札も小さい順のままにする。"""
+    lv = _draw_level(s, a)
+    if depth == 1 or lv < 0:
+        c = s.copy()
+        apply(c, a)
+        return _ab_tt(c, depth - 1, unk, alpha, beta, stats, keys, vals)
+    base = DECK[lv]
+    dn = s[DECKN + lv]
+    top = base + dn - 1
+    total = 0.0
+    for j in range(dn):
+        rest = dn - 1 - j
+        lo_j = dn * alpha - total - rest - dn * _EPS
+        hi_j = dn * beta - total + dn * _EPS
+        c = s.copy()
+        # j 番目の札を一番上にし、残りは順を保って詰める（小さい順のまま）
+        x = c[base + j]
+        for q in range(base + j, top):
+            c[q] = c[q + 1]
+        c[top] = x
+        apply(c, a)
+        v = _ab_tt(c, depth - 1, unk, max(lo_j, 0.0), min(hi_j, 1.0), stats, keys, vals)
+        if v <= lo_j:
+            return (total + v + rest) / dn
+        if v >= hi_j:
+            return (total + v) / dn
+        total += v
+    return total / dn
+
+
+def judge_tt(
+    s: np.ndarray,
+    chosen: Action,
+    depth: int,
+    max_nodes: int = 0,
+    table: tuple[np.ndarray, np.ndarray] | None = None,
+) -> dict | None:
+    """judge(prune=True) と同じ判定を、置換表つきの読みで出す（R-014）。
+
+    返す dict には nodes（読んだ節点の数）と tt_hits（置換表で読まずに済んだ節点の数）も入れる。
+    table を渡すと、その置換表を使い回す（同じ局面の深さ違いの読みなど）。
+    """
+    s = sort_decks(s)
+    acts = np.empty((MAX_ACTIONS, A_SIZE), dtype=np.int32)
+    m = int(reduced(s, acts))
+    key = (chosen.kind, chosen.arg, chosen.noble)
+    keys_ = [(a.kind, a.arg, a.noble) for a in (to_action(acts[i]) for i in range(m))]
+    if key not in keys_:
+        return None
+    idx = keys_.index(key)
+    others = [i for i in range(m) if i != idx]
+    stats = np.zeros(_TT_N_STATS, dtype=np.int64)
+    stats[2] = max_nodes
+    tk, tv = table if table is not None else new_table()
+
+    def value(i: int, unk: float, alpha: float, beta: float) -> float:
+        v = float(_action_ab_tt(s, acts[i], depth, unk, alpha, beta, stats, tk, tv))
+        if stats[3]:
+            raise _OverBudget
+        return v
+
+    def out(r: dict) -> dict:
+        r["nodes"] = int(stats[0])
+        r["tt_hits"] = int(stats[4])
+        return r
+
+    try:
+        return _judge_window(s, idx, others, value, out)
+    except _OverBudget:
+        return {
+            "verdict": "over",
+            "loss_min": None,
+            "nodes": int(stats[0]),
+            "tt_hits": int(stats[4]),
+        }
+
+
+def judge_deepening(
+    s: np.ndarray, chosen: Action, depths: list[int], max_nodes: int = 0
+) -> dict | None:
+    """浅い深さから順に読み、言い切れた（best か mistake）ところで止める（段階的な深さ、R-014）。
+
+    深く読むほど区間は狭くなる（読み切れない葉の 0〜1 が本当の値に置き換わる）ので、浅い深さで出た判定は
+    深い深さでも同じ。置換表は深さの間で使い回す（値は深さごとに別に覚え、手の順だけを引き継ぐ）。max_nodes は深さごとの上限。返す dict の depth は判定を出した深さ、
+    nodes は全部の深さで読んだ節点の合計。どの深さでも言い切れなければ最後の深さの結果（None か over）。
+    """
+    total = 0
+    r: dict | None = None
+    table = new_table()  # 浅い読みで覚えた「一番良かった手」を、深い読みの手の順に使う
+    for d in depths:
+        r = judge_tt(s, chosen, d, max_nodes=max_nodes, table=table)
+        if r is None:
+            continue
+        total += r["nodes"]
+        r["nodes"] = total
+        r["depth"] = d
+        if r["verdict"] in ("best", "mistake"):
+            return r
+    return r
