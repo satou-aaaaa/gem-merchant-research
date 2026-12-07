@@ -114,3 +114,59 @@ def test_extended_features_keep_base_and_old_weights():
 def test_selfplay_records_extended_features():
     x, y, _ = loop.play(fm.HAND_WEIGHTS, fm.HAND_WEIGHTS, 30, 8, True, fm.N_FEAT_X)
     assert x.shape == (len(y), 2 * fm.N_FEAT_X)
+
+
+def test_mlp_evaluation_is_symmetric_and_matches_numpy():
+    """R-015: 隠れ層つきの評価は手番を入れ替えると 1−値 になり、学習側の式と同じ値になる。"""
+    rng = np.random.default_rng(1)
+    hid, m = 6, 2 * fm.N_FEAT_X
+    w = rng.normal(0, 0.3, (hid + 2, m + 1))
+    w[hid, hid:] = 0.0
+    w[hid + 1, m] = 0.0
+    x = np.empty(m)
+    n = 0
+    for fs in _states(2, 530):
+        if fs[fast.DONE]:
+            continue
+        v0 = fm.evaluate_w(fs, 0, w)
+        v1 = fm.evaluate_w(fs, 1, w)
+        assert v0 + v1 == pytest.approx(1.0, abs=1e-12)
+        fm.diff_features(fs, 0, x)
+        z = loop._mlp_logits(
+            x[None, :], w[:hid, :m], w[:hid, m], w[hid, :hid] / 4.0, x @ w[hid + 1, :m] / 4.0
+        )[0][0]
+        assert v0 == pytest.approx(1 / (1 + np.exp(-z)), abs=1e-12)
+        n += 1
+    assert n > 50
+
+
+def test_fit_mlp_learns_nonlinear_target_better_than_linear():
+    """直線では表せない目標（|x0| が大きいほど x1 の向きに勝つ）を隠れ層つきの方がよく学ぶ。"""
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=(8000, 4))
+    z = 2.0 * x[:, 1] * np.abs(x[:, 0])
+    y = (rng.random(8000) < 1 / (1 + np.exp(-z))).astype(float)
+    w, info = loop.fit_mlp(x, y, 5, seed=0, epochs=150, lr=1e-2)
+    assert w.shape == (7, 5)
+    vi = info["val_index"]
+    tr = np.ones(len(y), bool)
+    tr[vi] = False
+    lin = loop.log_loss(x[vi], y[vi], loop.fit(x[tr], y[tr]))
+    assert loop.mlp_log_loss(x[vi], y[vi], w) < lin - 0.02
+
+
+def test_agent_with_mlp_weights_plays_legal_moves(tmp_path):
+    rng = np.random.default_rng(3)
+    w = rng.normal(0, 0.2, (6, 2 * fm.N_FEAT + 1))
+    p = tmp_path / "mlp.npy"
+    np.save(p, w)
+    agent = make_agent(f"fmcts100@{p}")
+    assert agent.weights.shape == w.shape
+    r = random.Random(0)
+    s = game.new_game(43)
+    for _ in range(20):
+        if s.done:
+            break
+        a = agent.act(s, r)
+        assert a in game.legal_actions(s)
+        game.apply(s, a)

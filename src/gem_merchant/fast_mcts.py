@@ -234,13 +234,38 @@ def diff_features(s, i, out):
 
 
 @njit(cache=True)
+def mlp_diff(x, w):
+    """R-015 の隠れ層1つの評価の差（sigmoid(差/4) の「差」）。x は diff_features の出力（長さ 2n）。
+    w は (H+2, 2n+1): 行 h<H が隠れ層 h の入力の重み（2n 列）と切片（最後の列）、行 H の先頭 H 列が出力の重み、
+    行 H+1 の先頭 2n 列が直線の項（式の評価と同じ。隠れ層はその残りを学ぶ）。
+    差は 直線 + g(x) − g(−x)（g は tanh の隠れ層1つ）なので、手番を入れ替えると符号だけが変わる（対称）。"""
+    hid = w.shape[0] - 2
+    m = w.shape[1] - 1
+    d = 0.0
+    for k in range(m):
+        d += w[hid + 1, k] * x[k]
+    for h in range(hid):
+        a = 0.0
+        for k in range(m):
+            a += w[h, k] * x[k]
+        b = w[h, m]
+        d += w[hid, h] * (math.tanh(a + b) - math.tanh(b - a))
+    return d
+
+
+@njit(cache=True)
 def evaluate_w(s, i, w):
-    """evaluate の重みつき版。w は (2, N_FEAT) か (2, N_FEAT_X)。HAND_WEIGHTS なら evaluate と同じ値。"""
+    """evaluate の重みつき版。w は (2, N_FEAT) か (2, N_FEAT_X)。HAND_WEIGHTS なら evaluate と同じ値。
+    3行以上なら直線＋隠れ層1つの評価（mlp_diff の形、R-015）。"""
     if s[DONE]:
         r = result(s)
         if r < 0:
             return 0.5
         return 1.0 if r == i else 0.0
+    if w.shape[0] > 2:
+        xm = np.empty(w.shape[1] - 1)
+        diff_features(s, i, xm)
+        return 1.0 / (1.0 + math.exp(-mlp_diff(xm, w) / 4))
     n = w.shape[1]
     x = np.empty(2 * n)
     diff_features(s, i, x)
@@ -455,9 +480,8 @@ class FastMCTSAgent:
         self.iterations = iterations
         self.c = c
         self.depth = depth
-        self.weights = np.ascontiguousarray(
-            HAND_WEIGHTS if weights is None else weights, dtype=np.float64
-        ).reshape(2, -1)
+        w = np.ascontiguousarray(HAND_WEIGHTS if weights is None else weights, dtype=np.float64)
+        self.weights = w if w.ndim == 2 else w.reshape(2, -1)
         self.name = name or f"fmcts{iterations}"
 
     def act(self, state: State, rng: random.Random) -> Action:
