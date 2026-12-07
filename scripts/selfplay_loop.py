@@ -103,6 +103,111 @@ def log_loss(x: np.ndarray, y: np.ndarray, b: np.ndarray) -> float:
     return float(-(y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
 
 
+def _mlp_logits(xs: np.ndarray, w1: np.ndarray, b1: np.ndarray, w2: np.ndarray, base=0.0):
+    a = xs @ w1.T
+    t1 = np.tanh(a + b1)
+    t2 = np.tanh(b1 - a)
+    return base + (t1 - t2) @ w2, t1, t2
+
+
+def fit_mlp(
+    x: np.ndarray,
+    y: np.ndarray,
+    hidden: int,
+    seed: int = 0,
+    l2: float = 1e-4,
+    epochs: int = 80,
+    batch: int = 512,
+    lr: float = 3e-3,
+    val_frac: float = 0.1,
+    groups: np.ndarray | None = None,
+    linear: bool = True,
+) -> tuple[np.ndarray, dict]:
+    """隠れ層1つ（tanh）の評価を学ぶ（R-015）。差は g(x) − g(−x) の形で、手番の入れ替えに対称。
+    linear なら先に直線の式（fit）を学びの局面で学んで固定し、隠れ層はその残りだけを学ぶ。
+    局面の1割を検証に取り分け（groups があれば対局ごとに分ける。同じ対局の局面は似ているので）、検証の損失が一番小さかった回の重みを返す（Adam、ミニバッチ）。
+    返すのは fast_mcts.evaluate_w に渡せる (hidden+1, 2n+1) の配列と、損失の記録。"""
+    m = x.shape[1]
+    if hidden > m + 1:
+        raise ValueError(f"隠れ層は入力の数+1（{m + 1}）まで")
+    rng = np.random.default_rng(seed)
+    if groups is None:
+        perm = rng.permutation(len(y))
+        nv = int(len(y) * val_frac)
+        vi, ti = np.sort(perm[:nv]), np.sort(perm[nv:])
+    else:
+        ids = np.unique(groups)
+        val_ids = rng.choice(ids, max(1, int(len(ids) * val_frac)), replace=False)
+        in_val = np.isin(groups, val_ids)
+        vi, ti = np.flatnonzero(in_val), np.flatnonzero(~in_val)
+    scale = x.std(axis=0)
+    scale[scale < 1e-9] = 1.0
+    xs = x / scale
+    lin = fit(x[ti], y[ti]) if linear else np.zeros(m)
+    base = x @ lin
+    bt, bv = base[ti], base[vi]
+    xt, yt, xv, yv = xs[ti], y[ti], xs[vi], y[vi]
+    params = [
+        rng.normal(0, 1 / np.sqrt(m), (hidden, m)),
+        rng.uniform(-1, 1, hidden),
+        rng.normal(0, 0.01 if linear else 0.1, hidden),
+    ]
+    mom = [np.zeros_like(p) for p in params]
+    vel = [np.zeros_like(p) for p in params]
+
+    def loss(xx, yy, ps, bb):
+        z, _, _ = _mlp_logits(xx, *ps, bb)
+        p = np.clip(1 / (1 + np.exp(-z)), 1e-9, 1 - 1e-9)
+        return float(-(yy * np.log(p) + (1 - yy) * np.log(1 - p)).mean())
+
+    best = (loss(xv, yv, params, bv), [p.copy() for p in params], 0)
+    step = 0
+    for ep in range(epochs):
+        order = rng.permutation(len(yt))
+        for k in range(0, len(order), batch):
+            idx = order[k : k + batch]
+            xb, yb = xt[idx], yt[idx]
+            w1, b1, w2 = params
+            z, t1, t2 = _mlp_logits(xb, w1, b1, w2, bt[idx])
+            g = (1 / (1 + np.exp(-z)) - yb) / len(yb)
+            gw2 = (t1 - t2).T @ g
+            da = g[:, None] * w2 * (2 - t1**2 - t2**2)
+            db = (g[:, None] * w2 * (t2**2 - t1**2)).sum(axis=0)
+            grads = [da.T @ xb + l2 * w1, db, gw2 + l2 * w2]
+            step += 1
+            for j, (p, gr) in enumerate(zip(params, grads, strict=True)):
+                mom[j] = 0.9 * mom[j] + 0.1 * gr
+                vel[j] = 0.999 * vel[j] + 0.001 * gr**2
+                mh = mom[j] / (1 - 0.9**step)
+                vh = vel[j] / (1 - 0.999**step)
+                p -= lr * mh / (np.sqrt(vh) + 1e-8)
+        v = loss(xv, yv, params, bv)
+        if v < best[0]:
+            best = (v, [p.copy() for p in params], ep + 1)
+    w1, b1, w2 = best[1]
+    out = np.zeros((hidden + 2, m + 1))
+    out[:hidden, :m] = w1 / scale
+    out[:hidden, m] = b1
+    out[hidden, :hidden] = 4.0 * w2  # evaluate_w は sigmoid(差/4)
+    out[hidden + 1, :m] = 4.0 * lin
+    info = {
+        "val_loss": round(best[0], 4),
+        "train_loss": round(loss(xt, yt, best[1], bt), 4),
+        "best_epoch": best[2],
+        "val_index": vi,
+    }
+    return out, info
+
+
+def mlp_log_loss(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> float:
+    """fit_mlp の重み（evaluate_w の形）での損失。"""
+    hid = w.shape[0] - 2
+    m = w.shape[1] - 1
+    z, _, _ = _mlp_logits(x, w[:hid, :m], w[:hid, m], w[hid, :hid] / 4.0, x @ w[hid + 1, :m] / 4.0)
+    p = np.clip(1 / (1 + np.exp(-z)), 1e-9, 1 - 1e-9)
+    return float(-(y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
+
+
 def gate(ex, wa, wb, iters: int, pairs: int, seed: int) -> dict:
     parts = list(ex.map(_gate_job, [(wa, wb, iters, seed + k) for k in range(pairs)]))
     flat = [r for p in parts for r in p]
@@ -134,6 +239,16 @@ def main() -> None:
         choices=(fm.N_FEAT, fm.N_FEAT_X),
         help="挑戦者が使う特徴の数（R-012 で足した特徴は fm.N_FEAT_X）",
     )
+    ap.add_argument(
+        "--hidden",
+        type=int,
+        default=0,
+        help="0 なら直線の式。正なら隠れ層1つ（その数のユニット）の評価を学ぶ（R-015）",
+    )
+    ap.add_argument(
+        "--no-linear", action="store_true", help="隠れ層だけで学ぶ（直線の項を入れない）"
+    )
+    ap.add_argument("--l2", type=float, default=1e-4, help="隠れ層つきの評価の L2")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default=str(ROOT / "models"))
     args = ap.parse_args()
@@ -144,7 +259,7 @@ def main() -> None:
     log_path = out / "loop_log.jsonl"
     champ = np.load(champ_path) if champ_path.exists() else fm.HAND_WEIGHTS.copy()
     gen0 = sum(1 for _ in log_path.open()) if log_path.exists() else 0
-    data: list[tuple[np.ndarray, np.ndarray]] = []
+    data: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
 
     with ProcessPoolExecutor(max(1, args.workers)) as ex:
         for g in range(gen0, gen0 + args.generations):
@@ -155,21 +270,48 @@ def main() -> None:
             games = list(ex.map(_selfplay_job, jobs, chunksize=2))
             capped = sum(c for _, _, c in games)
             data.append(
-                (np.concatenate([x for x, _, _ in games]), np.concatenate([y for _, y, _ in games]))
+                (
+                    np.concatenate([x for x, _, _ in games]),
+                    np.concatenate([y for _, y, _ in games]),
+                    np.concatenate(
+                        [np.full(len(y), seed + k) for k, (_, y, _) in enumerate(games)]
+                    ),
+                )
             )
             data = data[-args.window :]
             x = np.concatenate([d[0] for d in data])
             y = np.concatenate([d[1] for d in data])
+            grp = np.concatenate([d[2] for d in data])
             b = fit(x, y)
             cand = (4.0 * b).reshape(2, nf)
-            champ_wide = np.zeros((2, nf))  # 足した特徴の重みは0（チャンピオンと同じ値）
-            champ_wide[:, : champ.shape[1]] = champ
-            loss_champ = log_loss(x, y, champ_wide.reshape(-1) / 4.0)
+            if champ.shape[0] > 2:  # 隠れ層つきのチャンピオン（R-015）
+                loss_champ = mlp_log_loss(x, y, champ)
+            else:
+                champ_wide = np.zeros((2, nf))  # 足した特徴の重みは0（チャンピオンと同じ値）
+                champ_wide[:, : champ.shape[1]] = champ
+                loss_champ = log_loss(x, y, champ_wide.reshape(-1) / 4.0)
             loss_cand = log_loss(x, y, b)
             loss_base = None  # 同じ局面で今の8特徴だけを学び直したときの損失（比べるため）
             if nf > fm.N_FEAT:
                 cols = np.r_[0 : fm.N_FEAT, nf : nf + fm.N_FEAT]
                 loss_base = round(log_loss(x[:, cols], y, fit(x[:, cols], y)), 4)
+            mlp = None
+            if args.hidden > 0:
+                # 直線の式（同じ特徴）と同じ検証の局面で比べる
+                cand, info = fit_mlp(
+                    x, y, args.hidden, seed=seed, l2=args.l2, groups=grp, linear=not args.no_linear
+                )
+                vi = info.pop("val_index")
+                tr = np.ones(len(y), bool)
+                tr[vi] = False
+                b_tr = fit(x[tr], y[tr])
+                info["val_loss_linear"] = round(log_loss(x[vi], y[vi], b_tr), 4)
+                info["hidden"] = args.hidden
+                info["linear"] = not args.no_linear
+                info["l2"] = args.l2
+                mlp = info
+                loss_cand = mlp_log_loss(x, y, cand)
+                np.save(out / f"candidate_g{g:03d}.npy", cand)
             r = gate(ex, cand, champ, args.gate_iters, args.pairs, seed + 5000)
             accepted = r["rate"] >= args.accept
             if accepted:
@@ -185,7 +327,10 @@ def main() -> None:
                 "loss_champion": round(loss_champ, 4),
                 "loss_candidate": round(loss_cand, 4),
                 "loss_base_refit": loss_base,
-                "candidate": np.round(cand, 4).tolist(),
+                "mlp": mlp,
+                "candidate": np.round(cand, 4).tolist()
+                if mlp is None
+                else f"candidate_g{g:03d}.npy",
                 "gate_iters": args.gate_iters,
                 "gate": {
                     k: (np.round(v, 4).tolist() if k == "ci" else round(v, 4)) for k, v in r.items()
