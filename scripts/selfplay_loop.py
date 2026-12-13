@@ -39,13 +39,22 @@ def _outcome(s, i: int) -> float:
     return 0.5 if r < 0 else float(r == i)
 
 
-def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool, nfeat: int = 0):
+def play(
+    w0: np.ndarray,
+    w1: np.ndarray,
+    iters: int,
+    seed: int,
+    record: bool,
+    nfeat: int = 0,
+    values: bool = False,
+):
     """w0（先手）と w1（後手）で1局。record なら毎手番の（特徴の差, 手番の人）も返す。
-    記録する特徴の数は nfeat（0 なら fm.N_FEAT）。"""
+    記録する特徴の数は nfeat（0 なら fm.N_FEAT）。values なら、毎手番の探索の根の値
+    （手番の人から見た、選んだ手の平均の値。手が1つだけの手番は -1）も4つ目に返す（R-016）。"""
     nf = nfeat or fm.N_FEAT
     s = fast.from_state(new_game(seed))
     ws = (w0, w1)
-    xs, who = [], []
+    xs, who, vs = [], [], []
     k = 0
     while not s[fast.DONE]:
         i = int(s[fast.TURN]) % 2
@@ -54,7 +63,9 @@ def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool, nf
             fm.diff_features(s, i, x)
             xs.append(x)
             who.append(i)
-        a, _ = fm.search(s, iters, 0.7, 6, (seed * 1000003 + k) % (2**31), ws[i])
+        a, _, v = fm.search(s, iters, 0.7, 6, (seed * 1000003 + k) % (2**31), ws[i])
+        if record:
+            vs.append(v)
         fast.apply(s, a)
         k += 1
     winner = int(fast.result(s))
@@ -63,12 +74,32 @@ def play(w0: np.ndarray, w1: np.ndarray, iters: int, seed: int, record: bool, nf
     if not record:
         return winner, pts, capped
     y = [_outcome(s, i) for i in who]
+    if values:
+        return np.array(xs), np.array(y), capped, np.array(vs)
     return np.array(xs), np.array(y), capped
 
 
 def _selfplay_job(args):
     w, iters, seed, nfeat = args
-    return play(w, w, iters, seed, True, nfeat)
+    return play(w, w, iters, seed, True, nfeat, values=True)
+
+
+def mix_target(y: np.ndarray, v: np.ndarray, mix: float) -> np.ndarray:
+    """学びの目標（R-016）: mix×終局の勝ち負け ＋ (1−mix)×探索の根の値。mix=1 なら勝ち負けだけ。
+    根の値の無い手番（手が1つだけ、v<0）は勝ち負けだけを使う。"""
+    t = mix * y + (1.0 - mix) * v
+    return np.where(v < 0, y, t)
+
+
+def group_val_loss(x, y, t, groups, seed: int, val_frac: float = 0.1) -> float:
+    """対局ごとに1割を検証に取り分け、残りを目標 t で学んだ式の、検証の局面での
+    「終局の勝ち負け」に対する損失（R-015 と同じ分け方）。"""
+    rng = np.random.default_rng(seed)
+    ids = np.unique(groups)
+    val_ids = rng.choice(ids, max(1, int(len(ids) * val_frac)), replace=False)
+    vi = np.isin(groups, val_ids)
+    b = fit(x[~vi], t[~vi])
+    return log_loss(x[vi], y[vi], b)
 
 
 def _gate_job(args):
@@ -249,6 +280,19 @@ def main() -> None:
         "--no-linear", action="store_true", help="隠れ層だけで学ぶ（直線の項を入れない）"
     )
     ap.add_argument("--l2", type=float, default=1e-4, help="隠れ層つきの評価の L2")
+    ap.add_argument(
+        "--value-mix",
+        type=float,
+        default=1.0,
+        help="学びの目標の勝ち負けの割合（残りは探索の根の値、R-016）。1 なら勝ち負けだけ",
+    )
+    ap.add_argument(
+        "--compare-mix",
+        type=float,
+        nargs="*",
+        default=[],
+        help="比べるためだけに、この割合でも学んで同じ関門を通す（採否には使わない、R-016）",
+    )
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default=str(ROOT / "models"))
     args = ap.parse_args()
@@ -259,7 +303,7 @@ def main() -> None:
     log_path = out / "loop_log.jsonl"
     champ = np.load(champ_path) if champ_path.exists() else fm.HAND_WEIGHTS.copy()
     gen0 = sum(1 for _ in log_path.open()) if log_path.exists() else 0
-    data: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    data: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
 
     with ProcessPoolExecutor(max(1, args.workers)) as ex:
         for g in range(gen0, gen0 + args.generations):
@@ -268,21 +312,23 @@ def main() -> None:
             nf = args.features
             jobs = [(champ, args.iters, seed + k, nf) for k in range(args.games)]
             games = list(ex.map(_selfplay_job, jobs, chunksize=2))
-            capped = sum(c for _, _, c in games)
+            capped = sum(c for _, _, c, _ in games)
             data.append(
                 (
-                    np.concatenate([x for x, _, _ in games]),
-                    np.concatenate([y for _, y, _ in games]),
+                    np.concatenate([x for x, _, _, _ in games]),
+                    np.concatenate([y for _, y, _, _ in games]),
                     np.concatenate(
-                        [np.full(len(y), seed + k) for k, (_, y, _) in enumerate(games)]
+                        [np.full(len(y), seed + k) for k, (_, y, _, _) in enumerate(games)]
                     ),
+                    np.concatenate([v for _, _, _, v in games]),
                 )
             )
             data = data[-args.window :]
             x = np.concatenate([d[0] for d in data])
             y = np.concatenate([d[1] for d in data])
             grp = np.concatenate([d[2] for d in data])
-            b = fit(x, y)
+            v = np.concatenate([d[3] for d in data])
+            b = fit(x, mix_target(y, v, args.value_mix))
             cand = (4.0 * b).reshape(2, nf)
             if champ.shape[0] > 2:  # 隠れ層つきのチャンピオン（R-015）
                 loss_champ = mlp_log_loss(x, y, champ)
@@ -313,6 +359,33 @@ def main() -> None:
                 loss_cand = mlp_log_loss(x, y, cand)
                 np.save(out / f"candidate_g{g:03d}.npy", cand)
             r = gate(ex, cand, champ, args.gate_iters, args.pairs, seed + 5000)
+            compare = None
+            if args.compare_mix or args.value_mix != 1.0:
+                has_v = v >= 0
+                compare = {
+                    "value_corr": round(float(np.corrcoef(v[has_v], y[has_v])[0, 1]), 4),
+                    "mixes": [],
+                }
+                for mx in [args.value_mix, *args.compare_mix]:
+                    t_mx = mix_target(y, v, mx)
+                    b_mx = fit(x, t_mx)
+                    row = {
+                        "mix": mx,
+                        "val_loss": round(group_val_loss(x, y, t_mx, grp, seed), 4),
+                        "loss": round(log_loss(x, y, b_mx), 4),
+                    }
+                    if mx == args.value_mix:
+                        row["gate"] = "main"
+                    else:
+                        c_mx = (4.0 * b_mx).reshape(2, nf)
+                        rc = gate(ex, c_mx, champ, args.gate_iters, args.pairs, seed + 5000)
+                        row["candidate"] = np.round(c_mx, 4).tolist()
+                        row["gate"] = {
+                            k: (np.round(q, 4).tolist() if k == "ci" else round(q, 4))
+                            for k, q in rc.items()
+                        }
+                        print(f"  比べ mix={mx}: 勝率 {rc['rate']:.3f} {rc['ci']}", flush=True)
+                    compare["mixes"].append(row)
             accepted = r["rate"] >= args.accept
             if accepted:
                 champ = cand
@@ -328,6 +401,8 @@ def main() -> None:
                 "loss_candidate": round(loss_cand, 4),
                 "loss_base_refit": loss_base,
                 "mlp": mlp,
+                "value_mix": args.value_mix,
+                "compare": compare,
                 "candidate": np.round(cand, 4).tolist()
                 if mlp is None
                 else f"candidate_g{g:03d}.npy",

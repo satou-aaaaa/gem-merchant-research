@@ -372,7 +372,9 @@ def _same(a, b):
 
 @njit(cache=True)
 def search(root_state, iterations, c, depth, seed, ew):
-    """根の手番の人の手を選び、その手（11個の整数）と、根の手ごとの回数を返す。ew は評価の重み（(2, N_FEAT)）。"""
+    """根の手番の人の手を選び、その手（11個の整数）と、根の手ごとの回数と、選んだ手の平均の値
+    （根の手番の人から見た勝つ見込み、R-016 の学びの目標に使う。手が1つだけなら -1）を返す。
+    ew は評価の重み（(2, N_FEAT)）。"""
     np.random.seed(seed)
     me = root_state[TURN] % 2
     cap = iterations + 2
@@ -396,7 +398,7 @@ def search(root_state, iterations, c, depth, seed, ew):
     nr = reduced(root_state, buf, root_acts)
     counts = np.zeros(nr, dtype=np.int64)
     if nr == 1:
-        return root_acts[0].copy(), counts
+        return root_acts[0].copy(), counts, -1.0
 
     for _ in range(iterations):
         s = root_state.copy()
@@ -454,6 +456,7 @@ def search(root_state, iterations, c, depth, seed, ew):
     # 根の手のうち、いちばん多く通った手（同じなら先の手）
     best = 0
     best_n = -1
+    best_v = -1.0
     for i in range(nr):
         ch = first[0]
         while ch >= 0 and not _same(act[ch], root_acts[i]):
@@ -463,7 +466,8 @@ def search(root_state, iterations, c, depth, seed, ew):
         if x > best_n:
             best_n = x
             best = i
-    return root_acts[best].copy(), counts
+            best_v = w[ch] / n_vis[ch] if ch >= 0 and n_vis[ch] > 0 else -1.0
+    return root_acts[best].copy(), counts, best_v
 
 
 class FastMCTSAgent:
@@ -485,7 +489,7 @@ class FastMCTSAgent:
         self.name = name or f"fmcts{iterations}"
 
     def act(self, state: State, rng: random.Random) -> Action:
-        a, _ = search(
+        a, _, _ = search(
             from_state(state),
             self.iterations,
             self.c,

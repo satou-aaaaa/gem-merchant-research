@@ -170,3 +170,20 @@ def test_agent_with_mlp_weights_plays_legal_moves(tmp_path):
         a = agent.act(s, r)
         assert a in game.legal_actions(s)
         game.apply(s, a)
+
+
+def test_selfplay_root_values_are_probabilities_or_missing():
+    _x, y, _capped, v = loop.play(fm.HAND_WEIGHTS, fm.HAND_WEIGHTS, 50, 11, True, values=True)
+    assert v.shape == y.shape
+    has = v >= 0
+    assert has.sum() > len(v) // 2
+    assert np.all((v[has] >= 0) & (v[has] <= 1))
+    assert np.all(v[~has] == -1)
+
+
+def test_mix_target_blends_outcome_and_search_value():
+    y = np.array([1.0, 0.0, 0.5, 1.0])
+    v = np.array([0.6, 0.2, 0.5, -1.0])
+    assert np.allclose(loop.mix_target(y, v, 1.0), y)
+    assert np.allclose(loop.mix_target(y, v, 0.0), [0.6, 0.2, 0.5, 1.0])
+    assert np.allclose(loop.mix_target(y, v, 0.5), [0.8, 0.1, 0.5, 1.0])
