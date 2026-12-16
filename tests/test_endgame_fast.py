@@ -233,3 +233,33 @@ def test_tt_node_budget_never_changes_a_verdict():
         if r is not None:
             assert r["verdict"] == full["verdict"]
     assert seen_over >= 3
+
+
+def test_sampled_judge_with_enough_cards_is_exact():
+    """札を読む数が山札より多ければ、見積もり（R-017）は全部読む判定と同じ（節点の数まで）。"""
+    seen = 0
+    for s, a in _late_states(3, 2000, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs) + 1
+        full = ef.judge(fs, a, d)
+        est = ef.judge_sampled(fs, a, d, sample=99)
+        assert est == full
+        seen += full is not None
+    assert seen >= 3
+
+
+def test_sampled_judge_is_repeatable_and_reads_less():
+    """見積もりは同じ局面で何度読んでも同じで、札を絞るほど読む節点は減る（増えない）。"""
+    full_nodes = est_nodes = 0
+    for s, a in _late_states(2, 2000, 9):
+        fs = fast.from_state(s)
+        d = ef.round_depth(fs) + 1
+        est = ef.judge_sampled(fs, a, d, sample=2)
+        assert ef.judge_sampled(fs.copy(), a, d, sample=2) == est
+        full = ef.judge(fs, a, d)
+        if est is not None and full is not None:
+            full_nodes += full["nodes"]
+            est_nodes += est["nodes"]
+    assert 0 < est_nodes < full_nodes
+    with pytest.raises(ValueError):
+        ef.judge_sampled(fs, a, d, sample=0)

@@ -232,8 +232,11 @@ _EPS = 1e-9  # Star1 の窓を、丸めの誤差より十分大きく外側へ�
 
 
 @njit  # 再帰する関数はキャッシュから読むと落ちる（numba 0.68）ので cache しない
-def _ab(s, depth, unk, alpha, beta, stats):
-    """先手から見た値（読み切れない葉を unk とする）を窓 (alpha, beta) で読む。"""
+def _ab(s, depth, unk, alpha, beta, stats, k):
+    """先手から見た値（読み切れない葉を unk とする）を窓 (alpha, beta) で読む。
+
+    k > 0 なら、山札の節点で残りの札のうち k 枚だけを読む見積もり（R-017、_action_ab を見る）。
+    """
     stats[0] += 1
     if stats[2] > 0 and stats[0] > stats[2]:
         stats[3] = 1  # 節点の上限を超えた。ここから先の値は使わない（呼んだ側が捨てる）
@@ -260,14 +263,14 @@ def _ab(s, depth, unk, alpha, beta, stats):
     if s[TURN] % 2 == 0:
         best = -1.0
         for t in range(m):
-            v = _action_ab(s, acts[order[t]], depth, unk, max(alpha, best), beta, stats)
+            v = _action_ab(s, acts[order[t]], depth, unk, max(alpha, best), beta, stats, k)
             best = max(best, v)
             if best >= beta:
                 break
         return best
     best = 2.0
     for t in range(m):
-        v = _action_ab(s, acts[order[t]], depth, unk, alpha, min(beta, best), stats)
+        v = _action_ab(s, acts[order[t]], depth, unk, alpha, min(beta, best), stats, k)
         best = min(best, v)
         if best <= alpha:
             break
@@ -275,34 +278,51 @@ def _ab(s, depth, unk, alpha, beta, stats):
 
 
 @njit  # 再帰する関数はキャッシュから読むと落ちる（numba 0.68）ので cache しない
-def _action_ab(s, a, depth, unk, alpha, beta, stats):
-    """手 a を指したあとの値を窓 (alpha, beta) で読む。山札から札が出るなら Star1 で平均する。"""
+def _action_ab(s, a, depth, unk, alpha, beta, stats, k):
+    """手 a を指したあとの値を窓 (alpha, beta) で読む。山札から札が出るなら Star1 で平均する。
+
+    k > 0 で残りの札が k 枚より多いときは、札を k 枚だけ選んで平均する（見積もり、R-017）。
+    選ぶ札は局面と手の指紋で決まるので、同じ節点を何度読んでも同じ札になる（決まった1本の
+    「間引いた木」を正確に読むことになり、judge の窓の読みがそのまま使える）。
+    """
     lv = _draw_level(s, a)
     if depth == 1 or lv < 0:
         c = s.copy()
         apply(c, a)
-        return _ab(c, depth - 1, unk, alpha, beta, stats)
+        return _ab(c, depth - 1, unk, alpha, beta, stats, k)
     base = DECK[lv]
     dn = s[DECKN + lv]
     top = base + dn - 1
+    n = dn
+    picks = np.arange(dn)
+    if 0 < k < dn:
+        n = k
+        h = _hash(s, 3) ^ np.uint64((a[0] << 8) | (a[1] << 4) | a[2])
+        for i in range(k):  # 札の場所を k 個、重ならずに選ぶ（途中で止める Fisher-Yates）
+            h = _mix(h)
+            r = i + np.int64(h % np.uint64(dn - i))
+            x = picks[i]
+            picks[i] = picks[r]
+            picks[r] = x
     total = 0.0
-    for j in range(dn):
-        rest = dn - 1 - j  # まだ読んでいない札の数（値は 0〜1）
-        lo_j = dn * alpha - total - rest - dn * _EPS
-        hi_j = dn * beta - total + dn * _EPS
+    for t in range(n):
+        j = picks[t]
+        rest = n - 1 - t  # まだ読んでいない札の数（値は 0〜1）
+        lo_j = n * alpha - total - rest - n * _EPS
+        hi_j = n * beta - total + n * _EPS
         c = s.copy()
         x = c[base + j]
         c[base + j] = c[top]
         c[top] = x
         apply(c, a)
         # 値は 0〜1 なので、子の窓は [0, 1] に収める（端で返った値は本当の値。0 と 1 で切れる）
-        v = _ab(c, depth - 1, unk, max(lo_j, 0.0), min(hi_j, 1.0), stats)
+        v = _ab(c, depth - 1, unk, max(lo_j, 0.0), min(hi_j, 1.0), stats, k)
         if v <= lo_j:
-            return (total + v + rest) / dn  # 残りが全部 1 でも alpha に届かない
+            return (total + v + rest) / n  # 残りが全部 1 でも alpha に届かない
         if v >= hi_j:
-            return (total + v) / dn  # 残りが全部 0 でも beta を超える
+            return (total + v) / n  # 残りが全部 0 でも beta を超える
         total += v
-    return total / dn
+    return total / n
 
 
 def _value(
@@ -314,14 +334,16 @@ def _value(
     beta: float,
     stats: np.ndarray,
 ) -> float:
-    return float(_action_ab(s, a, depth, unk, alpha, beta, stats))
+    return float(_action_ab(s, a, depth, unk, alpha, beta, stats, 0))
 
 
 class _OverBudget(Exception):
     """読んだ節点の数が上限を超えた（判定は出さない）。"""
 
 
-def _judge_pruned(s: np.ndarray, chosen: Action, depth: int, max_nodes: int = 0) -> dict | None:
+def _judge_pruned(
+    s: np.ndarray, chosen: Action, depth: int, max_nodes: int = 0, sample: int = 0
+) -> dict | None:
     """judge と同じ判定を、窓つきの読みで出す（下の judge の説明を見る）。
 
     max_nodes > 0 なら、読んだ節点がそれを超えたところで読むのをやめ、{"verdict": "over"} を返す。
@@ -342,7 +364,7 @@ def _judge_pruned(s: np.ndarray, chosen: Action, depth: int, max_nodes: int = 0)
     stats[2] = max_nodes
 
     def value(i: int, unk: float, alpha: float, beta: float) -> float:
-        v = float(_action_ab(s, acts[i], depth, unk, alpha, beta, stats))
+        v = float(_action_ab(s, acts[i], depth, unk, alpha, beta, stats, sample))
         if stats[3]:
             raise _OverBudget
         return v
@@ -440,6 +462,19 @@ def judge(
     if c_lo >= best_hi:
         return {"verdict": "best", "loss_min": 0.0, "nodes": nodes}
     return None
+
+
+def judge_sampled(
+    s: np.ndarray, chosen: Action, depth: int, sample: int = 4, max_nodes: int = 0
+) -> dict | None:
+    """山札の節点で札を sample 枚だけ読んだ見積もりの判定（R-017）。正確な判定ではない。
+
+    形は judge と同じ（"best"・"mistake"・"over"・None）。間引いた木の上では正確だが、本当の木の判定とは
+    食い違うことがある（docs/EXPERIMENTS.md の R-017）。残りの札が sample 枚以下の節点は全部読む。
+    """
+    if sample < 1:
+        raise ValueError("sample は1以上")
+    return _judge_pruned(s, chosen, depth, max_nodes, sample)
 
 
 def round_depth(s: np.ndarray) -> int:
