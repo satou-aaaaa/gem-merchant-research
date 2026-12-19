@@ -1,0 +1,5 @@
+finished: 2026-12-19T06:00Z
+exit_code: 0
+commit: 37900434cb550634af4b63c5d6e50ec080be01d2
+run: https://github.com/satou-aaaaa/gem-merchant-research/actions/runs/50449810935
+command: python scripts/r018_scale.py --games 4000 --workers 4 --out $RESEARCH_OUT
