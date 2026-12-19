@@ -153,16 +153,20 @@ def fit_mlp(
     val_frac: float = 0.1,
     groups: np.ndarray | None = None,
     linear: bool = True,
+    val_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """隠れ層1つ（tanh）の評価を学ぶ（R-015）。差は g(x) − g(−x) の形で、手番の入れ替えに対称。
     linear なら先に直線の式（fit）を学びの局面で学んで固定し、隠れ層はその残りだけを学ぶ。
     局面の1割を検証に取り分け（groups があれば対局ごとに分ける。同じ対局の局面は似ているので）、検証の損失が一番小さかった回の重みを返す（Adam、ミニバッチ）。
+    val_mask（真偽の配列）を渡すと、その局面を検証に使う（学ぶ局面の数を変えて同じ検証で比べる、R-018）。
     返すのは fast_mcts.evaluate_w に渡せる (hidden+1, 2n+1) の配列と、損失の記録。"""
     m = x.shape[1]
     if hidden > m + 1:
         raise ValueError(f"隠れ層は入力の数+1（{m + 1}）まで")
     rng = np.random.default_rng(seed)
-    if groups is None:
+    if val_mask is not None:
+        vi, ti = np.flatnonzero(val_mask), np.flatnonzero(~val_mask)
+    elif groups is None:
         perm = rng.permutation(len(y))
         nv = int(len(y) * val_frac)
         vi, ti = np.sort(perm[:nv]), np.sort(perm[nv:])
