@@ -187,3 +187,15 @@ def test_mix_target_blends_outcome_and_search_value():
     assert np.allclose(loop.mix_target(y, v, 1.0), y)
     assert np.allclose(loop.mix_target(y, v, 0.0), [0.6, 0.2, 0.5, 1.0])
     assert np.allclose(loop.mix_target(y, v, 0.5), [0.8, 0.1, 0.5, 1.0])
+
+
+def test_fit_mlp_uses_given_validation_mask():
+    """val_mask を渡すと、その局面だけで検証の損失を測る（R-018 で学ぶ局面の数を変えて同じ検証で比べる）。"""
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(600, 4))
+    y = (x[:, 0] + rng.normal(size=600) > 0).astype(float)
+    mask = np.zeros(600, bool)
+    mask[-100:] = True
+    w, info = loop.fit_mlp(x, y, 3, seed=0, epochs=5, val_mask=mask)
+    assert sorted(info["val_index"]) == list(range(500, 600))
+    assert info["val_loss"] == pytest.approx(loop.mlp_log_loss(x[mask], y[mask], w), abs=1e-3)
