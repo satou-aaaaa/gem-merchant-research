@@ -1,0 +1,237 @@
+{
+ "games": 200,
+ "seed": 410000,
+ "iters": 1000,
+ "dets": 4,
+ "positions": 11075,
+ "mean_moves": 20.85,
+ "seconds": 1640,
+ "teacher_2000": {
+  "champion": {
+   "positions": 11075,
+   "own_search_agree": 1.0,
+   "own_search_agree_ci": [
+    0.9997,
+    1.0
+   ],
+   "top1": 0.5644,
+   "top1_ci": [
+    0.5552,
+    0.5736
+   ],
+   "top3": 0.8102,
+   "top3_ci": [
+    0.8028,
+    0.8174
+   ],
+   "mean_rank": 2.615,
+   "mean_rel_rank": 0.0896,
+   "loss": 0.6145,
+   "gate": 0.5
+  },
+  "linear": {
+   "positions": 11075,
+   "own_search_agree": 0.5881,
+   "own_search_agree_ci": [
+    0.5789,
+    0.5972
+   ],
+   "top1": 0.4765,
+   "top1_ci": [
+    0.4672,
+    0.4858
+   ],
+   "top3": 0.746,
+   "top3_ci": [
+    0.7378,
+    0.754
+   ],
+   "mean_rank": 3.284,
+   "mean_rel_rank": 0.1241,
+   "loss": 0.5973,
+   "gate": 0.45
+  },
+  "mlp": {
+   "positions": 11075,
+   "own_search_agree": 0.5403,
+   "own_search_agree_ci": [
+    0.531,
+    0.5496
+   ],
+   "top1": 0.4477,
+   "top1_ci": [
+    0.4384,
+    0.457
+   ],
+   "top3": 0.7078,
+   "top3_ci": [
+    0.6993,
+    0.7162
+   ],
+   "mean_rank": 3.673,
+   "mean_rel_rank": 0.1468,
+   "loss": 0.6015,
+   "gate": 0.38
+  },
+  "hand": {
+   "positions": 11075,
+   "own_search_agree": 0.4808,
+   "own_search_agree_ci": [
+    0.4715,
+    0.4901
+   ],
+   "top1": 0.3491,
+   "top1_ci": [
+    0.3403,
+    0.358
+   ],
+   "top3": 0.5822,
+   "top3_ci": [
+    0.573,
+    0.5914
+   ],
+   "mean_rank": 6.265,
+   "mean_rel_rank": 0.2685,
+   "loss": 0.6277,
+   "gate": 0.25
+  }
+ },
+ "paired_2000": {
+  "champion-linear": {
+   "diff": 0.0879,
+   "ci": [
+    0.0785,
+    0.0974
+   ]
+  },
+  "champion-mlp": {
+   "diff": 0.1167,
+   "ci": [
+    0.1068,
+    0.1267
+   ]
+  },
+  "linear-mlp": {
+   "diff": 0.0288,
+   "ci": [
+    0.0208,
+    0.0368
+   ]
+  }
+ },
+ "teacher_deep_iters": 10000,
+ "teacher_deep": {
+  "champion": {
+   "positions": 11075,
+   "own_search_agree": 0.7289,
+   "own_search_agree_ci": [
+    0.7206,
+    0.7371
+   ],
+   "top1": 0.5355,
+   "top1_ci": [
+    0.5262,
+    0.5448
+   ],
+   "top3": 0.7745,
+   "top3_ci": [
+    0.7667,
+    0.7822
+   ],
+   "mean_rank": 2.919,
+   "mean_rel_rank": 0.1071,
+   "loss": 0.6145,
+   "gate": 0.5
+  },
+  "linear": {
+   "positions": 11075,
+   "own_search_agree": 0.5442,
+   "own_search_agree_ci": [
+    0.5349,
+    0.5535
+   ],
+   "top1": 0.4604,
+   "top1_ci": [
+    0.4511,
+    0.4697
+   ],
+   "top3": 0.7219,
+   "top3_ci": [
+    0.7135,
+    0.7302
+   ],
+   "mean_rank": 3.523,
+   "mean_rel_rank": 0.1375,
+   "loss": 0.5973,
+   "gate": 0.45
+  },
+  "mlp": {
+   "positions": 11075,
+   "own_search_agree": 0.5064,
+   "own_search_agree_ci": [
+    0.4971,
+    0.5157
+   ],
+   "top1": 0.4321,
+   "top1_ci": [
+    0.4229,
+    0.4414
+   ],
+   "top3": 0.683,
+   "top3_ci": [
+    0.6743,
+    0.6916
+   ],
+   "mean_rank": 3.914,
+   "mean_rel_rank": 0.1597,
+   "loss": 0.6015,
+   "gate": 0.38
+  },
+  "hand": {
+   "positions": 11075,
+   "own_search_agree": 0.4375,
+   "own_search_agree_ci": [
+    0.4283,
+    0.4467
+   ],
+   "top1": 0.3331,
+   "top1_ci": [
+    0.3244,
+    0.3419
+   ],
+   "top3": 0.5647,
+   "top3_ci": [
+    0.5554,
+    0.5739
+   ],
+   "mean_rank": 6.463,
+   "mean_rel_rank": 0.2788,
+   "loss": 0.6277,
+   "gate": 0.25
+  }
+ },
+ "paired_deep": {
+  "champion-linear": {
+   "diff": 0.0751,
+   "ci": [
+    0.0658,
+    0.0844
+   ]
+  },
+  "champion-mlp": {
+   "diff": 0.1034,
+   "ci": [
+    0.0935,
+    0.1133
+   ]
+  },
+  "linear-mlp": {
+   "diff": 0.0283,
+   "ci": [
+    0.0203,
+    0.0362
+   ]
+  }
+ },
+ "teachers_agree": 0.7289
+}

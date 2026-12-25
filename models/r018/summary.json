@@ -1,0 +1,63 @@
+{
+ "games": 4000,
+ "iters": 1000,
+ "seed": 400000,
+ "positions": 223074,
+ "capped_games": 33,
+ "val_games": 400,
+ "val_positions": 22306,
+ "val_loss_champion": 0.6286,
+ "val_loss_linear_trainsplit": 0.6129,
+ "scale": [
+  {
+   "train_games": 400,
+   "train_positions": 22644,
+   "val_loss_linear": 0.6178,
+   "val_loss_mlp": 0.6175,
+   "best_epoch": 1
+  },
+  {
+   "train_games": 1000,
+   "train_positions": 55964,
+   "val_loss_linear": 0.6152,
+   "val_loss_mlp": 0.6128,
+   "best_epoch": 5
+  },
+  {
+   "train_games": 2000,
+   "train_positions": 111652,
+   "val_loss_linear": 0.6127,
+   "val_loss_mlp": 0.6084,
+   "best_epoch": 5
+  },
+  {
+   "train_games": 3600,
+   "train_positions": 200768,
+   "val_loss_linear": 0.6129,
+   "val_loss_mlp": 0.6082,
+   "best_epoch": 44
+  }
+ ],
+ "hidden": 16,
+ "gate_iters": 2000,
+ "gate_linear": {
+  "games": 200,
+  "rate": 0.45,
+  "ci": [
+   0.3826,
+   0.5192
+  ],
+  "diff": -0.425
+ },
+ "gate_mlp": {
+  "games": 200,
+  "rate": 0.38,
+  "ci": [
+   0.3156,
+   0.4489
+  ],
+  "diff": -1.98
+ },
+ "seconds_selfplay": 1039,
+ "seconds_gate": 252
+}
