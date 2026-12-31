@@ -1,0 +1,5 @@
+finished: 2026-12-31T05:48Z
+exit_code: 0
+commit: ec83ca751d398b61b9c2fdfe6205a0dc340eb7fb
+run: https://github.com/satou-aaaaa/gem-merchant-research/actions/runs/52909761274
+command: python scripts/r020_deep_target.py label --games 100 --workers 4 --out $RESEARCH_OUT
