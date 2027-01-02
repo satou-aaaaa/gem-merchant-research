@@ -1,0 +1,59 @@
+{
+ "label_files": 8,
+ "games": 800,
+ "positions": 44854,
+ "positions_with_value": 44726,
+ "loss_vs_outcome": {
+  "shallow_value": 0.5667,
+  "deep_value": 0.5558
+ },
+ "mean_abs_deep_minus_shallow": 0.0341,
+ "candidates": {
+  "outcome": {
+   "mix_outcome": 1.0,
+   "val_loss": 0.6006,
+   "weight_norm": 29.175,
+   "gate": {
+    "games": 200,
+    "rate": 0.3475,
+    "ci": [
+     0.2849,
+     0.4158
+    ],
+    "diff": -1.955
+   }
+  },
+  "deep": {
+   "mix_outcome": 0.0,
+   "val_loss": 0.6069,
+   "weight_norm": 18.312,
+   "gate": {
+    "games": 200,
+    "rate": 0.58,
+    "ci": [
+     0.5107,
+     0.6463
+    ],
+    "diff": 0.9
+   }
+  },
+  "half": {
+   "mix_outcome": 0.5,
+   "val_loss": 0.601,
+   "weight_norm": 22.479,
+   "gate": {
+    "games": 200,
+    "rate": 0.49,
+    "ci": [
+     0.4216,
+     0.5588
+    ],
+    "diff": 0.48
+   }
+  }
+ },
+ "val_loss_champion": 0.6177,
+ "gate_iters": 2000,
+ "pairs": 100,
+ "seconds_gate": 440
+}
