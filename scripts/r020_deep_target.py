@@ -18,6 +18,10 @@ R-016 では、学ぶ評価と同じ深さ（fmcts1000）の根の値をまぜ�
 
        python scripts/r020_deep_target.py train --data runs/ --out models/r020
 
+3. confirm（採否の確かめ）: 関門を通りそうな挑戦者を、別の種でもっと多くの局数（既定 800局）で確かめる。
+
+       python scripts/r020_deep_target.py confirm --candidate models/r020/candidate_deep.npy --out models/r020/confirm.json
+
 長い label は1局ごとに $RESEARCH_YIELD_FILE を見て、あれば書き終えて終わる（research-run が枠を譲るとき）。
 """
 
@@ -188,6 +192,26 @@ def cmd_train(args) -> None:
     print(json.dumps(summary, ensure_ascii=False))
 
 
+def cmd_confirm(args) -> None:
+    """学んだ挑戦者を、関門と別の種でもう一度チャンピオンと戦わせる（採否の確かめ）。"""
+    w = np.load(args.candidate)
+    champ = np.load(args.champion)
+    t0 = time.time()
+    with ProcessPoolExecutor(max(1, args.workers)) as ex:
+        g = sl.gate(ex, w, champ, args.gate_iters, args.pairs, args.seed)
+    row = {
+        "candidate": args.candidate,
+        "gate_iters": args.gate_iters,
+        "pairs": args.pairs,
+        "seed": args.seed,
+        **{k: (np.round(v, 4).tolist() if k == "ci" else round(v, 4)) for k, v in g.items()},
+        "seconds": round(time.time() - t0),
+    }
+    if args.out:
+        Path(args.out).write_text(json.dumps(row, ensure_ascii=False, indent=1) + "\n")
+    print(json.dumps(row, ensure_ascii=False))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -208,8 +232,16 @@ def main() -> None:
     tr.add_argument("--workers", type=int, default=4)
     tr.add_argument("--champion", default=str(ROOT / "models/eval_champion.npy"))
     tr.add_argument("--out", default=str(ROOT / "models/r020"))
+    co = sub.add_parser("confirm")
+    co.add_argument("--candidate", required=True)
+    co.add_argument("--pairs", type=int, default=400)
+    co.add_argument("--gate-iters", type=int, default=2000)
+    co.add_argument("--seed", type=int, default=700000)
+    co.add_argument("--workers", type=int, default=4)
+    co.add_argument("--champion", default=str(ROOT / "models/eval_champion.npy"))
+    co.add_argument("--out", default=None)
     args = ap.parse_args()
-    cmd_label(args) if args.cmd == "label" else cmd_train(args)
+    {"label": cmd_label, "train": cmd_train, "confirm": cmd_confirm}[args.cmd](args)
 
 
 if __name__ == "__main__":

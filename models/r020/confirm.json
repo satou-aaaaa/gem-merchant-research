@@ -1,0 +1,15 @@
+{
+ "candidate": "deep",
+ "opponent": "models/eval_champion.npy",
+ "gate_iters": 2000,
+ "pairs": 400,
+ "seed": 700000,
+ "games": 800,
+ "rate": 0.5406,
+ "ci": [
+  0.506,
+  0.5749
+ ],
+ "diff": 0.669,
+ "seconds": 632
+}
